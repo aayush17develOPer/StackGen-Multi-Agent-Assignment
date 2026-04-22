@@ -28,7 +28,7 @@ def handle_query(query: str) -> str:
 def main():
     print("=" * 60)
     print("  StackGen Multi-Agent System")
-    print("  Supported: GitHub & Linear queries for Alice and Bob")
+    print("  Supported: GitHub & Linear queries for Aayush and Ashish")
     print("  Type 'exit' or 'quit' to stop.")
     print("=" * 60)
 
