@@ -272,3 +272,457 @@ class TestLinearTools:
         assert _priority_label(1) == "Urgent"
         assert _priority_label(4) == "Low"
         assert _priority_label(99) == "Unknown"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 8. Parametrized Scope Check Tests
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestScopeCheckParametrized:
+    """Dynamic scope-check tests driven by parametrize."""
+
+    def _make_llm_response(self, in_scope: bool):
+        import json
+        mock_msg = MagicMock()
+        mock_msg.content = json.dumps({"in_scope": in_scope})
+        mock_choice = MagicMock()
+        mock_choice.message = mock_msg
+        mock_resp = MagicMock()
+        mock_resp.choices = [mock_choice]
+        return mock_resp
+
+    @pytest.mark.parametrize("query, expected", [
+        ("Show me Aayush's open PRs on GitHub", True),
+        ("List Ashish's repos", True),
+        ("What teams is Aayush on in Linear?", True),
+        ("What is the weather today?", False),
+        ("Tell me a joke", False),
+        ("Book me a flight to Paris", False),
+        ("How many stars does Aayush have?", True),
+        ("What projects is Ashish part of in Linear?", True),
+    ])
+    @patch("agents.orchestrator.client")
+    def test_scope_check_parametrized(self, mock_client, query, expected):
+        mock_client.chat.completions.create.return_value = self._make_llm_response(expected)
+        from agents.orchestrator import scope_check_node
+        result = scope_check_node(query)
+        assert result.in_scope is expected
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 9. Parametrized Info Extractor Tests
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestInfoExtractorParametrized:
+
+    def _make_llm_response(self, payload: dict):
+        import json
+        mock_msg = MagicMock()
+        mock_msg.content = json.dumps(payload)
+        mock_choice = MagicMock()
+        mock_choice.message = mock_msg
+        mock_resp = MagicMock()
+        mock_resp.choices = [mock_choice]
+        return mock_resp
+
+    @pytest.mark.parametrize("query, payload, checks", [
+        (
+            "Show me Aayush's open PRs on GitHub",
+            {"platform": "github", "user": "Aayush", "intent": "open_prs", "missing_info": None, "reasoning": "Clear"},
+            {"platform": "github", "user": "Aayush", "intent": "open_prs", "missing_info": None},
+        ),
+        (
+            "What repos does Ashish have on GitHub?",
+            {"platform": "github", "user": "Ashish", "intent": "repos", "missing_info": None, "reasoning": "Clear"},
+            {"platform": "github", "user": "Ashish", "intent": "repos", "missing_info": None},
+        ),
+        (
+            "Show me Linear teams for Aayush",
+            {"platform": "linear", "user": "Aayush", "intent": "teams", "missing_info": None, "reasoning": "Clear"},
+            {"platform": "linear", "user": "Aayush", "intent": "teams", "missing_info": None},
+        ),
+        (
+            "Show me open PRs",
+            {"platform": "github", "user": None, "intent": "open_prs", "missing_info": "user", "reasoning": "No user"},
+            {"platform": "github", "user": None, "missing_info": "user"},
+        ),
+        (
+            "What are Aayush's issues?",
+            {"platform": None, "user": "Aayush", "intent": "issues", "missing_info": "platform", "reasoning": "Ambiguous"},
+            {"platform": None, "missing_info": "platform"},
+        ),
+        (
+            "Show me stuff",
+            {"platform": None, "user": None, "intent": None, "missing_info": "platform, user, intent", "reasoning": "Vague"},
+            {"platform": None, "user": None, "intent": None},
+        ),
+    ])
+    @patch("agents.orchestrator.client")
+    def test_extraction_parametrized(self, mock_client, query, payload, checks):
+        mock_client.chat.completions.create.return_value = self._make_llm_response(payload)
+        from agents.orchestrator import info_extractor_node
+        result = info_extractor_node(query)
+        for key, expected_val in checks.items():
+            assert getattr(result, key) == expected_val, f"Mismatch on {key}: {getattr(result, key)} != {expected_val}"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 10. Parametrized GitHub Agent Tests (all intents)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestGithubAgentParametrized:
+
+    @pytest.mark.parametrize("intent, mock_target, mock_return, expected_fragments", [
+        (
+            "open_prs",
+            "agents.github_agent.get_open_prs",
+            [{"title": "Add auth", "number": 10, "repo": "aayush/app", "url": "http://gh.com/10"}],
+            ["Add auth", "#10"],
+        ),
+        (
+            "open_prs",
+            "agents.github_agent.get_open_prs",
+            [],
+            ["no open pull requests"],
+        ),
+        (
+            "issues",
+            "agents.github_agent.get_issues",
+            [{"title": "Bug in login", "number": 5, "repo": "aayush/app", "url": "http://gh.com/5"}],
+            ["Bug in login", "#5"],
+        ),
+        (
+            "issues",
+            "agents.github_agent.get_issues",
+            [],
+            ["no open issues"],
+        ),
+        (
+            "repos",
+            "agents.github_agent.get_repos",
+            [{"name": "aayush/project", "description": "Cool", "stars": 10, "language": "Python", "url": "http://gh.com/p"}],
+            ["aayush/project", "10"],
+        ),
+        (
+            "repos",
+            "agents.github_agent.get_repos",
+            [],
+            ["no public repositories"],
+        ),
+        (
+            "stars",
+            "agents.github_agent.get_stars",
+            42,
+            ["42"],
+        ),
+    ])
+    def test_github_agent_intents(self, intent, mock_target, mock_return, expected_fragments):
+        with patch(mock_target, return_value=mock_return):
+            from agents.github_agent import run
+            result = run(user="Aayush", intent=intent)
+            for fragment in expected_fragments:
+                assert fragment.lower() in result.lower(), f"Expected '{fragment}' in result: {result}"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 11. Parametrized Linear Agent Tests (all intents)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestLinearAgentParametrized:
+
+    @pytest.mark.parametrize("intent, mock_target, mock_return, expected_fragments", [
+        (
+            "issues",
+            "agents.linear_agent.get_assigned_issues",
+            [{"id": "ENG-1", "title": "Fix bug", "status": "Todo", "team": "Eng", "priority": "High"}],
+            ["ENG-1", "Fix bug"],
+        ),
+        (
+            "issues",
+            "agents.linear_agent.get_assigned_issues",
+            [],
+            ["no open issues"],
+        ),
+        (
+            "projects",
+            "agents.linear_agent.get_projects",
+            [{"name": "Project Alpha", "state": "started", "url": "https://linear.app/p/alpha"}],
+            ["Project Alpha", "started"],
+        ),
+        (
+            "projects",
+            "agents.linear_agent.get_projects",
+            [],
+            ["not part of any"],
+        ),
+        (
+            "teams",
+            "agents.linear_agent.get_teams",
+            [{"name": "Engineering", "key": "ENG"}],
+            ["Engineering", "ENG"],
+        ),
+        (
+            "teams",
+            "agents.linear_agent.get_teams",
+            [],
+            ["doesn't belong"],
+        ),
+    ])
+    def test_linear_agent_intents(self, intent, mock_target, mock_return, expected_fragments):
+        with patch(mock_target, return_value=mock_return):
+            from agents.linear_agent import run
+            result = run(intent=intent, user="Aayush")
+            for fragment in expected_fragments:
+                assert fragment.lower() in result.lower(), f"Expected '{fragment}' in result: {result}"
+
+    def test_linear_unknown_intent(self):
+        with patch("agents.linear_agent.USERS", {
+            "linear": {"Aayush": {"api_key": "k"}}
+        }):
+            from agents.linear_agent import run
+            result = run(intent="unknown_intent", user="Aayush")
+            assert "not sure" in result.lower()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 12. GitHub Tools — get_open_prs and get_issues
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestGithubToolsParametrized:
+
+    @patch("tools.github_tools.Github")
+    def test_get_open_prs_filters_by_user(self, mock_github_cls):
+        mock_pr_own = MagicMock()
+        mock_pr_own.user.login = "aayush"
+        mock_pr_own.title = "My PR"
+        mock_pr_own.number = 1
+        mock_pr_own.html_url = "http://gh.com/1"
+        mock_pr_own.created_at = MagicMock()
+        mock_pr_own.created_at.strftime.return_value = "2025-01-01"
+
+        mock_pr_other = MagicMock()
+        mock_pr_other.user.login = "someone_else"
+
+        mock_repo = MagicMock()
+        mock_repo.full_name = "aayush/app"
+        mock_repo.get_pulls.return_value = [mock_pr_own, mock_pr_other]
+
+        mock_user = MagicMock()
+        mock_user.get_repos.return_value = [mock_repo]
+        mock_github_cls.return_value.get_user.return_value = mock_user
+
+        from tools.github_tools import get_open_prs
+        result = get_open_prs("fake-token", "aayush")
+        assert len(result) == 1
+        assert result[0]["title"] == "My PR"
+
+    @patch("tools.github_tools.Github")
+    def test_get_issues_excludes_pull_requests(self, mock_github_cls):
+        mock_issue = MagicMock()
+        mock_issue.pull_request = None  # real issue
+        mock_issue.title = "Real Issue"
+        mock_issue.number = 10
+        mock_issue.html_url = "http://gh.com/10"
+        mock_issue.created_at = MagicMock()
+        mock_issue.created_at.strftime.return_value = "2025-01-01"
+
+        mock_pr_as_issue = MagicMock()
+        mock_pr_as_issue.pull_request = "not-none"  # this is a PR
+
+        mock_repo = MagicMock()
+        mock_repo.full_name = "aayush/app"
+        mock_repo.get_issues.return_value = [mock_issue, mock_pr_as_issue]
+
+        mock_user = MagicMock()
+        mock_user.get_repos.return_value = [mock_repo]
+        mock_github_cls.return_value.get_user.return_value = mock_user
+
+        from tools.github_tools import get_issues
+        result = get_issues("fake-token", "aayush")
+        assert len(result) == 1
+        assert result[0]["title"] == "Real Issue"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 13. Linear Tools — get_assigned_issues, get_projects, get_teams
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestLinearToolsParametrized:
+
+    @patch("tools.linear_tools.requests.post")
+    def test_get_assigned_issues_parses_response(self, mock_post):
+        mock_post.return_value.raise_for_status = MagicMock()
+        mock_post.return_value.json.return_value = {
+            "data": {
+                "viewer": {
+                    "assignedIssues": {
+                        "nodes": [
+                            {
+                                "identifier": "ENG-42",
+                                "title": "Fix auth",
+                                "priority": 1,
+                                "state": {"name": "In Progress"},
+                                "team": {"name": "Engineering"},
+                                "url": "https://linear.app/issue/ENG-42",
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+        from tools.linear_tools import get_assigned_issues
+        result = get_assigned_issues("fake-key")
+        assert len(result) == 1
+        assert result[0]["id"] == "ENG-42"
+        assert result[0]["priority"] == "Urgent"
+
+    @patch("tools.linear_tools.requests.post")
+    def test_get_projects_deduplicates(self, mock_post):
+        mock_post.return_value.raise_for_status = MagicMock()
+        mock_post.return_value.json.return_value = {
+            "data": {
+                "viewer": {
+                    "teamMemberships": {
+                        "nodes": [
+                            {"team": {"projects": {"nodes": [
+                                {"name": "Alpha", "state": "started", "url": "https://linear.app/alpha"}
+                            ]}}},
+                            {"team": {"projects": {"nodes": [
+                                {"name": "Alpha", "state": "started", "url": "https://linear.app/alpha"}
+                            ]}}},
+                        ]
+                    }
+                }
+            }
+        }
+        from tools.linear_tools import get_projects
+        result = get_projects("fake-key")
+        assert len(result) == 1  # deduplication
+
+    @patch("tools.linear_tools.requests.post")
+    def test_get_teams_returns_correct_fields(self, mock_post):
+        mock_post.return_value.raise_for_status = MagicMock()
+        mock_post.return_value.json.return_value = {
+            "data": {
+                "viewer": {
+                    "teamMemberships": {
+                        "nodes": [
+                            {"team": {"name": "Engineering", "key": "ENG"}},
+                            {"team": {"name": "Design", "key": "DES"}},
+                        ]
+                    }
+                }
+            }
+        }
+        from tools.linear_tools import get_teams
+        result = get_teams("fake-key")
+        assert len(result) == 2
+        assert result[0]["name"] == "Engineering"
+        assert result[1]["key"] == "DES"
+
+    @pytest.mark.parametrize("priority, label", [
+        (0, "No priority"),
+        (1, "Urgent"),
+        (2, "High"),
+        (3, "Medium"),
+        (4, "Low"),
+        (5, "Unknown"),
+        (-1, "Unknown"),
+    ])
+    def test_priority_label_parametrized(self, priority, label):
+        from tools.linear_tools import _priority_label
+        assert _priority_label(priority) == label
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 14. Graph Routing Tests
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestGraphRouting:
+
+    def test_route_after_scope_in_scope(self):
+        from agents.graph import _route_after_scope
+        assert _route_after_scope({"in_scope": True}) == "extract_info"
+
+    def test_route_after_scope_out_of_scope(self):
+        from agents.graph import _route_after_scope, END
+        assert _route_after_scope({"in_scope": False}) == END
+
+    def test_route_after_extract_with_missing_info(self):
+        from agents.graph import _route_after_extract
+        assert _route_after_extract({"missing_info": "user"}) == "clarification"
+
+    def test_route_after_extract_no_missing_info(self):
+        from agents.graph import _route_after_extract
+        assert _route_after_extract({"missing_info": None}) == "delegate"
+
+    @pytest.mark.parametrize("platform", ["github", "linear"])
+    def test_route_after_delegate(self, platform):
+        from agents.graph import _route_after_delegate
+        assert _route_after_delegate({"platform": platform}) == platform
+
+    def test_route_after_delegate_none_raises(self):
+        from agents.graph import _route_after_delegate
+        with pytest.raises(ValueError, match="platform is None"):
+            _route_after_delegate({"platform": None})
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 15. Orchestrator delegate_node Tests
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestDelegateNode:
+
+    @patch("agents.orchestrator.github_agent")
+    def test_delegate_to_github(self, mock_gh):
+        from agents.orchestrator import delegate_node
+        delegate_node(platform="github", intent="open_prs", user="Aayush")
+        mock_gh.run.assert_called_once_with("open_prs", "Aayush")
+
+    @patch("agents.orchestrator.linear_agent")
+    def test_delegate_to_linear(self, mock_ln):
+        from agents.orchestrator import delegate_node
+        delegate_node(platform="linear", intent="issues", user="Aayush")
+        mock_ln.run.assert_called_once_with("issues", "Aayush")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 16. Edge Case Tests
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestEdgeCases:
+
+    @patch("agents.orchestrator.client")
+    def test_scope_check_malformed_json_defaults_false(self, mock_client):
+        """If LLM returns JSON without in_scope key, default to False."""
+        import json
+        mock_msg = MagicMock()
+        mock_msg.content = json.dumps({"unexpected_key": True})
+        mock_choice = MagicMock()
+        mock_choice.message = mock_msg
+        mock_resp = MagicMock()
+        mock_resp.choices = [mock_choice]
+        mock_client.chat.completions.create.return_value = mock_resp
+        from agents.orchestrator import scope_check_node
+        result = scope_check_node("random query")
+        assert result.in_scope is False
+
+    def test_clarification_node_with_multiple_fields(self):
+        from agents.orchestrator import clarification_node
+        msg = clarification_node("platform, user, intent")
+        assert "platform" in msg
+        assert "user" in msg
+        assert "intent" in msg
+
+    @patch("agents.github_agent.get_open_prs")
+    def test_github_agent_multiple_prs(self, mock_get_prs):
+        mock_get_prs.return_value = [
+            {"title": "PR One", "number": 1, "repo": "a/b", "url": "http://gh.com/1"},
+            {"title": "PR Two", "number": 2, "repo": "a/b", "url": "http://gh.com/2"},
+            {"title": "PR Three", "number": 3, "repo": "a/c", "url": "http://gh.com/3"},
+        ]
+        from agents.github_agent import run
+        result = run(user="Aayush", intent="open_prs")
+        assert "3 open pull request(s)" in result
+        assert "PR One" in result
+        assert "PR Three" in result
