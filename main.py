@@ -1,24 +1,28 @@
-from openai import OpenAI
-from config import GROQ_API_KEY, GROQ_BASE_URL, GROQ_MODEL, KNOWN_USERS
+"""
+Main entry point — CLI conversation loop using the LangGraph app.
 
-client = OpenAI(api_key=GROQ_API_KEY, base_url=GROQ_BASE_URL)
+Flow (handled inside the graph):
+  1. scope_check   → out of scope? → END with canned response
+  2. extract_info  → missing fields? → clarification → END
+  3. delegate      → call GitHub or Linear agent → END
+"""
 
-SYSTEM_PROMPT = f"""You are an agent who provides 5 line summary of any famous personalities' life and achievements."""
+import logging
+import sys
 
-def process_query(query: str) -> str:
-    # Send query to orchestrator agent
+logging.basicConfig(
+    level=logging.INFO,
+    format="\033[90m%(message)s\033[0m",   # grey — keeps agent output readable
+    stream=sys.stdout,
+)
 
-    response = client.chat.completions.create(
-        model=GROQ_MODEL,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": query},
-        ],
-        temperature=0.5,      # deterministic routing
-        # response_format={"type": "json_object"},
-    )
+from agents.graph import app
 
-    return response
+
+def handle_query(query: str) -> str:
+    """Run a single query through the LangGraph and return the response."""
+    result = app.invoke({"query": query})
+    return result.get("response", "Something went wrong. Please try again.")
 
 
 def main():
@@ -28,26 +32,23 @@ def main():
     print("  Type 'exit' or 'quit' to stop.")
     print("=" * 60)
 
-    query = input("\nYou: ").strip()
-    response = process_query(query)
+    while True:
+        try:
+            query = input("\nYou: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\nGoodbye!")
+            break
 
-    print(f"\nAssistant: {response.choices[0].message.content}")
-    # while True:
-    #     try:
-    #         query = input("\nYou: ").strip()
-    #     except (EOFError, KeyboardInterrupt):
-    #         print("\nGoodbye!")
-    #         break
+        if not query:
+            continue
 
-    #     if not query:
-    #         continue
+        if query.lower() in {"exit", "quit"}:
+            print("Goodbye!")
+            break
 
-    #     if query.lower() in {"exit", "quit"}:
-    #         print("Goodbye!")
-    #         break
+        response = handle_query(query)
+        print(f"\nAssistant: {response}")
 
-    #     response = process_query(query)
-    #     print(f"\nAssistant: {response}")
 
 if __name__ == "__main__":
     main()
