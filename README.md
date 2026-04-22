@@ -10,6 +10,8 @@ A multi-agent orchestration system that routes natural language queries to GitHu
 
 The system uses a **LangGraph StateGraph** with 6 nodes:
 
+Link to hand-drawn workflow diagram: https://drive.google.com/file/d/18PUI8v9psbX9jAdjfIQZ75kDcOBcG191/view?usp=sharing
+
 ```
 User Query
      │
